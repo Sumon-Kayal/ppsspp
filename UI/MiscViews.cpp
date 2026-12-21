@@ -47,7 +47,7 @@ CopyableText::CopyableText(ImageID imageID, std::string_view text, UI::LinearLay
 	});
 }
 
-TopBar::TopBar(const UIContext &ctx, TopBarFlags flags, std::string_view title, UI::LayoutParams *layoutParams) : UI::LinearLayout(ORIENT_HORIZONTAL, layoutParams) {
+TopBar::TopBar(const UIContext &ctx, TopBarFlags flags, std::string_view title, ImageID titleIcon, UI::LayoutParams *layoutParams) : UI::LinearLayout(ORIENT_HORIZONTAL, layoutParams) {
 	using namespace UI;
 	SetSpacing(10.0f);
 	if (!layoutParams) {
@@ -64,6 +64,10 @@ TopBar::TopBar(const UIContext &ctx, TopBarFlags flags, std::string_view title, 
 		backButton_->SetRoundCorners();
 	}
 
+	if (titleIcon.isValid()) {
+		Add(new ImageView(titleIcon, "", new LinearLayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity::G_VCENTER)));
+	}
+
 	if (!title.empty()) {
 		TextView *titleView = Add(new TextView(title, ALIGN_VCENTER | FLAG_ELLIPSIZE_TEXT, false, new LinearLayoutParams(1.0f, Gravity::G_VCENTER)));
 		titleView->SetTextColor(ctx.GetTheme().itemStyle.fgColor);
@@ -71,8 +75,9 @@ TopBar::TopBar(const UIContext &ctx, TopBarFlags flags, std::string_view title, 
 		if (flags & TopBarFlags::DropShadowTitle) {
 			titleView->SetShadow(true);
 		}
-		// If using HCENTER, to balance the centering, add a spacer on the right.
-		// Add(new Spacer(50.0f));
+	} else if (flags & TopBarFlags::ContextMenuButton) {
+		// Need a spacer to correctly position the context menu button.
+		Add(new Spacer(0.0f, new LinearLayoutParams(1.0f)));
 	}
 
 	if (flags & TopBarFlags::ContextMenuButton) {
@@ -123,7 +128,9 @@ public:
 
 		// Draw the gear icon
 		const AtlasImage *gearImage = dc.Draw()->GetAtlas()->getImage(ImageID("I_GEAR_SMALL"));
-		dc.Draw()->DrawImage(ImageID("I_GEAR_SMALL"), bounds_.x + 1, bounds_.y2() - gearImage->h - 1, 1.0f);
+		if (gearImage) {
+			dc.Draw()->DrawImage(ImageID("I_GEAR_SMALL"), bounds_.x + 1, bounds_.y2() - gearImage->h - 1, 1.0f);
+		}
 	}
 
 	std::string DescribeText() const override { return ""; }
@@ -222,8 +229,8 @@ void GameImageView::Draw(UIContext &dc) {
 
 	Draw::Texture *texture = tex->texture;
 
-	float textureWidth_ = texture->Width() * scale_;
-	float textureHeight_ = texture->Height() * scale_;
+	float textureWidth_ = texture->Width();
+	float textureHeight_ = texture->Height();
 
 	// Fade icon with the backgrounds.
 	double loadTime = info->icon.timeLoaded;
@@ -371,6 +378,24 @@ bool SearchBar::Touch(const TouchInput &input) {
 	return retval;
 }
 
+// The view itself if it can be focused, else the first one inside it that can, so a row of views (like a
+// cheat's checkbox and info button) is searched as one.
+static UI::View *FirstFocusable(UI::View *v) {
+	if (v->CanBeFocused()) {
+		return v;
+	}
+	if (v->IsViewGroup()) {
+		const UI::ViewGroup *group = static_cast<const UI::ViewGroup *>(v);
+		for (int i = 0; i < group->GetNumSubviews(); ++i) {
+			UI::View *focusable = FirstFocusable(group->GetViewByIndex(i));
+			if (focusable) {
+				return focusable;
+			}
+		}
+	}
+	return nullptr;
+}
+
 void ViewSearch::ApplySearchFilter(UI::ViewGroup *viewGroup, bool setKeyboardFocus) {
 	if (searchBar) {
 		searchBar->SetSearchFilter(searchFilter);
@@ -404,17 +429,18 @@ void ViewSearch::ApplySearchFilter(UI::ViewGroup *viewGroup, bool setKeyboardFoc
 
 	for (int i = 0; i < viewGroup->GetNumSubviews(); ++i) {
 		UI::View *v = viewGroup->GetViewByIndex(i);
+		UI::View *focusable = FirstFocusable(v);
 
 		bool match = false;
 		if (v->AlwaysVisibleInSearch()) {
 			match = true;
-			if (v->CanBeFocused() && !firstMatch) {
-				firstMatch = v;
+			if (focusable && !firstMatch) {
+				firstMatch = focusable;
 			}
-		} else if (v->CanBeFocused() && NormalizeForSearch(v->SearchAlias()).find(filter) != std::string::npos) {
+		} else if (focusable && NormalizeForSearch(v->SearchAlias()).find(filter) != std::string::npos) {
 			match = true;
 			if (!firstMatch) {
-				firstMatch = v;
+				firstMatch = focusable;
 			}
 		} else {
 			std::string label = v->DescribeText();
@@ -432,9 +458,9 @@ void ViewSearch::ApplySearchFilter(UI::ViewGroup *viewGroup, bool setKeyboardFoc
 			}
 
 			label = NormalizeForSearch(label);
-			match = v->CanBeFocused() && label.find(filter) != label.npos;
+			match = focusable && label.find(filter) != label.npos;
 			if (match && !firstMatch) {
-				firstMatch = v;
+				firstMatch = focusable;
 			}
 		}
 		if (match && searchStates[i] != SearchState::MATCH) {

@@ -86,7 +86,8 @@ void ComputeVertexShaderID(VShaderID *id_out, u32 vertType, bool useHWTransform,
 	bool vtypeHasTexcoord = (vertType & GE_VTYPE_TC_MASK) != 0;
 
 	bool lmode = gstate.isUsingSecondaryColor() && gstate.isLightingEnabled() && !isModeThrough && !gstate.isModeClear();
-	bool vertexRangeCulling = gstate_c.Use(GPU_USE_VS_RANGE_CULLING) &&
+	// Not with the 3D camera hacks, which move triangles out of the guard band (like VR, see GPU_Vulkan).
+	bool vertexRangeCulling = gstate_c.Use(GPU_USE_VS_RANGE_CULLING) && !gstate_c.cameraChanged &&
 		!isModeThrough && gstate_c.submitType == SubmitType::DRAW;  // neither hw nor sw spline/bezier. See #11692
 
 	VShaderID id;
@@ -157,7 +158,7 @@ void ComputeVertexShaderID(VShaderID *id_out, u32 vertType, bool useHWTransform,
 	}
 
 	if (gstate_c.Use(GPU_USE_FULL_PRECISION_IN_FRAGMENT)) {
-		if (clipInfoFlags & ClipInfoFlags::DepthClampFragment) {
+		if ((clipInfoFlags & ClipInfoFlags::DepthClampFragment) && gstate_c.Use(GPU_USE_FRAGMENT_DEPTH_WRITE)) {
 			id.SetBit(VS_BIT_FS_DEPTH_CLAMP);
 		}
 		if (clipInfoFlags & ClipInfoFlags::MinMaxZDiscard) {
@@ -313,7 +314,8 @@ void ComputeFragmentShaderID(FShaderID *id_out, const ComputedPipelineState &pip
 	// NOTE: This check MUST be identical to the one in ComputeVertexShaderID, otherwise we might get mismatches between VS and FS and end up with no shader at all.
 	if (!isModeThrough) {
 		if (gstate_c.Use(GPU_USE_FULL_PRECISION_IN_FRAGMENT)) {
-			if (clipInfoFlags & ClipInfoFlags::DepthClampFragment) {
+			// The clamp writes gl_FragDepth.
+			if ((clipInfoFlags & ClipInfoFlags::DepthClampFragment) && gstate_c.Use(GPU_USE_FRAGMENT_DEPTH_WRITE)) {
 				id.SetBit(FS_BIT_DEPTH_CLAMP);
 			}
 			if (clipInfoFlags & ClipInfoFlags::MinMaxZDiscard) {

@@ -1,5 +1,6 @@
 #define __STDC_LIMIT_MACROS
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
@@ -378,6 +379,10 @@ VkResult VulkanContext::FinishInstanceInit() {
 			ChainStruct(props2, &pushProps);
 			ChainStruct(props2, &extHostMemProps);
 			ChainStruct(props2, &depthStencilResolveProps);
+			VkPhysicalDeviceDriverProperties driverProps{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+			if (tempProps.apiVersion >= VK_API_VERSION_1_2) {
+				ChainStruct(props2, &driverProps);
+			}
 			vkGetPhysicalDeviceProperties2(physical_devices_[i], &props2);
 
 			// Don't want bad pointers sitting around. Probably not really necessary.
@@ -389,6 +394,7 @@ VkResult VulkanContext::FinishInstanceInit() {
 			physicalDeviceProperties_[i].pushDescriptorProperties = pushProps;
 			physicalDeviceProperties_[i].externalMemoryHostProperties = extHostMemProps;
 			physicalDeviceProperties_[i].depthStencilResolve = depthStencilResolveProps;
+			physicalDeviceProperties_[i].driverID = driverProps.driverID;
 		}
 	} else {
 		for (uint32_t i = 0; i < gpu_count; i++) {
@@ -399,7 +405,7 @@ VkResult VulkanContext::FinishInstanceInit() {
 	// Log the list of devices.
 	INFO_LOG(Log::G3D, "%d Vulkan devices found:", (int)physicalDeviceProperties_.size());
 	for (const auto &props : physicalDeviceProperties_) {
-		INFO_LOG(Log::G3D, "%s (vendor: %08x)", props.properties.deviceName, props.properties.vendorID);
+		INFO_LOG(Log::G3D, "%s (vendor: %08x, device: %08x, driver version: %08x, driver ID: %d)", props.properties.deviceName, props.properties.vendorID, props.properties.deviceID, props.properties.driverVersion, (int)props.driverID);
 	}
 
 	if (extensionsLookup_.EXT_debug_utils) {
@@ -967,6 +973,11 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
 	allocatorInfo.physicalDevice = physical_devices_[physical_device_];
 	allocatorInfo.device = device_;
 	allocatorInfo.instance = instance_;
+#if PPSSPP_ARCH(32BIT)
+	// Mapping an allocation maps its whole memory block. With VMA's default 256 MB blocks, that often
+	// fails in a fragmented 32-bit address space.
+	allocatorInfo.preferredLargeHeapBlockSize = 32 * 1024 * 1024;
+#endif
 	VkResult result = vmaCreateAllocator(&allocatorInfo, &allocator_);
 	_assert_(result == VK_SUCCESS);
 	_assert_(allocator_ != VK_NULL_HANDLE);
@@ -983,6 +994,13 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
 		break;
 
 	case VULKAN_VENDOR_ARM:
+		// The name heuristic below reads Mali-G1-Ultra as G1. On Arm's driver,
+		// match the architecture and product major fields of the GPU ID instead.
+		if (props.apiVersion >= VK_API_VERSION_1_2 && GetPhysicalDeviceProperties().driverID == VK_DRIVER_ID_ARM_PROPRIETARY &&
+			((props.deviceID >> 16) & 0xF00F) == 0xE000) {
+			devicePerfClass_ = PerfClass::FAST;
+			break;
+		}
 		devicePerfClass_ = PerfClass::SLOW;
 		{
 			// Parse the device name as an ultra rough heuristic.
@@ -1502,14 +1520,6 @@ bool VulkanContext::ChooseGraphicsQueueWithoutSurface() {
 	return true;
 }
 
-int clamp(int x, int a, int b) {
-	if (x < a)
-		return a;
-	if (x > b)
-		return b;
-	return x;
-}
-
 static std::string surface_transforms_to_string(VkSurfaceTransformFlagsKHR transformFlags) {
 	std::string str;
 	if (transformFlags & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) str += "IDENTITY ";
@@ -1583,8 +1593,9 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
 	}
 #endif
 
-	swapChainExtent_.width = clamp(currentExtent.width, surfCapabilities_.minImageExtent.width, surfCapabilities_.maxImageExtent.width);
-	swapChainExtent_.height = clamp(currentExtent.height, surfCapabilities_.minImageExtent.height, surfCapabilities_.maxImageExtent.height);
+	// Unsigned: a surface with no size limit (a Quest's 2D panel) reports a max extent of 0xFFFFFFFF.
+	swapChainExtent_.width = std::clamp(currentExtent.width, surfCapabilities_.minImageExtent.width, surfCapabilities_.maxImageExtent.width);
+	swapChainExtent_.height = std::clamp(currentExtent.height, surfCapabilities_.minImageExtent.height, surfCapabilities_.maxImageExtent.height);
 
 	INFO_LOG(Log::G3D, "surfCapabilities_.current after clamp: %dx%d min: %dx%d max: %dx%d computed: %dx%d cbdraw",
 		currentExtent.width, currentExtent.height,
@@ -1802,7 +1813,11 @@ bool VulkanContext::CreateShaderModule(const std::vector<uint32_t> &spirv, VkSha
 	sm.pCode = spirv.data();
 	sm.codeSize = spirv.size() * sizeof(uint32_t);
 	sm.flags = 0;
+	std::unique_lock<std::mutex> compileLock = LockShaderCompile();
 	VkResult result = vkCreateShaderModule(device_, &sm, nullptr, shaderModule);
+	if (compileLock.owns_lock()) {
+		compileLock.unlock();
+	}
 	if (tag) {
 		SetDebugName(*shaderModule, VK_OBJECT_TYPE_SHADER_MODULE, tag);
 	}

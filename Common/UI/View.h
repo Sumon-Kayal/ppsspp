@@ -1211,6 +1211,8 @@ class ClickableTextView : public TextView {
 public:
 	ClickableTextView(std::string_view text, LayoutParams *layoutParams = 0)
 		: TextView(text, layoutParams) {}
+	ClickableTextView(std::string_view text, int alignFlags, LayoutParams *layoutParams = 0)
+		: TextView(text, alignFlags, layoutParams) {}
 	bool Touch(const TouchInput &input) override;
 	bool Key(const KeyInput &input) override;
 
@@ -1235,6 +1237,9 @@ public:
 	void SetPadding(Margins padding) {
 		padding_ = padding;
 	}
+	// For platforms where the view can't be typed into directly: tapping or activating it
+	// edits the text in the system's text input dialog (System_InputBoxGetString) instead.
+	void SetUseInputDialog(int requesterToken) { inputDialogToken_ = requesterToken; }
 
 	void FocusChanged(FocusFlags focusFlags) override;
 
@@ -1268,6 +1273,9 @@ private:
 	bool passwordMasking_ = false;
 	int align_ = 0;
 	int selectAtX_ = -1;  // on next draw, will select the character closest to this X coordinate. Used for touch selection.
+	int inputDialogToken_ = -1;
+
+	void OpenInputDialog();
 	// TODO: Selections
 };
 

@@ -1,3 +1,6 @@
+#ifdef __SWITCH2__
+#include "Common/CodeBlock.h"
+#endif
 #include "ppsspp_config.h"
 #include "libretro/LibretroVR.h"
 #include <array>
@@ -1456,7 +1459,7 @@ namespace Libretro {
       // gotta do the backbuffer bind somewhere.
       using namespace Draw;
       if (draw) {
-         draw->BindFramebufferAsRenderTarget(draw->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR}, "BackBuffer");
+         draw->BindFramebufferAsRenderTarget(draw->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0xFF000000}, "BackBuffer");
       }
 
       if (gpu && draw) {
@@ -2119,6 +2122,8 @@ bool System_GetPropertyBool(SystemProperty prop) {
 #if PPSSPP_PLATFORM(IOS)
       bool can_jit;
       return (environ_cb(RETRO_ENVIRONMENT_GET_JIT_CAPABLE, &can_jit) && can_jit);
+#elif defined(__SWITCH2__)
+      return Switch2JitAvailable();
 #else
       return true;
 #endif

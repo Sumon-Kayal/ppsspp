@@ -68,6 +68,16 @@
 			"status_data_json": "http://sayaakanlawan.my.id/data.json"
 		},
 		{
+			"name": "PGOWESZ GAMING",
+			"host": "psp.pgowesz.my.id",
+			"discord": "",
+			"location": "Indonesia",
+			"location-emoji": "🇮🇩",
+			"description": "PPSSPP Multiplayer Relay Server",
+			"data_mode": "AemuPostoffice",
+			"status_data_json": "http://psp.pgowesz.my.id:8888/data.json"
+		},
+		{
 			"name": "Games Nexus",
 			"host": "adhoc.gamesnexus.ovh",
 			"discord": "",
@@ -234,6 +244,18 @@
 			"description": "Testing ground for aemu_postoffice reference server",
 			"data_mode": "AemuPostoffice",
 			"status_data_json": "http://185.183.157.234:8888/data.json",
+			"icon": "/favicon.ico"
+		},
+		{
+			"name": "driftys aemu",
+			"host": "aemu.drifty.win",
+			"discord": "https://discord.gg/J28mSz6bQv",
+			"web": "https://adhoc.003274.xyz",
+			"location": "India",
+			"location-emoji": "🇮🇳",
+			"description": "driftys aemu for SEA",
+			"data_mode": "AemuPostoffice",
+			"status_data_json": "https://adhoc.003274.xyz/data.json",
 			"icon": "/favicon.ico"
 		},
 		{

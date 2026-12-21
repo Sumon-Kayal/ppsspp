@@ -136,6 +136,9 @@ struct VirtualFramebuffer {
 	// it holds until the next render to the buffer.
 	bool readbackShadowValid;
 
+	// Recreated soon after being decimated, so it's kept for FBO_PERIODIC_AGE frames rather than FBO_OLD_AGE.
+	bool periodic;
+
 	// TODO: Fold into usageFlags?
 	bool dirtyAfterDisplay;
 	bool reallyDirtyAfterDisplay;  // takes frame skipping into account
@@ -153,6 +156,10 @@ struct VirtualFramebuffer {
 	// can even be within a frame.
 	int colorBindSeq;
 	int depthBindSeq;
+
+	// Set when a texture read made this from another framebuffer in a different format: that one's colorBindSeq
+	// then. While nothing has written to this one since, there's nothing in it to copy back.
+	int convertedFromSeq = -1;
 
 	// These are mainly used for garbage collection purposes and similar.
 	// Cannot be used to determine new-ness against a similar other buffer, since they are
@@ -304,6 +311,8 @@ struct DrawPixelsEntry {
 	Draw::Texture *tex;
 	uint64_t contentsHash;
 	int frameNumber;
+	// The same bytes make different textures in different formats, even when the texture formats match.
+	GEBufferFormat srcFormat;
 };
 
 struct GPUDebugBuffer;
@@ -370,7 +379,8 @@ public:
 	void CopyDisplayToOutput(const DisplayLayoutConfig &config);
 
 	bool NotifyFramebufferCopy(u32 src, u32 dest, int size, GPUCopyFlag flags, u32 skipDrawReason);
-	void PerformWriteFormattedFromMemory(u32 addr, int size, int width, GEBufferFormat fmt, int rectWidth);
+	// True if it wrote the rectangle to a framebuffer, so UpdateFromMemory needn't upload the whole one.
+	bool PerformWriteFormattedFromMemory(u32 addr, int size, int width, GEBufferFormat fmt, int rectWidth);
 	void WriteRectFromMemory(u32 addr, int size, int stride, GEBufferFormat fmt, int rectWidth);
 	void UpdateFromMemory(u32 addr, int size);
 	void ApplyClearToMemory(int x1, int y1, int x2, int y2, u32 clearColor);
@@ -409,7 +419,9 @@ public:
 	bool DrawFramebufferToOutput(const DisplayLayoutConfig &config, const u8 *srcPixels, int srcStride, GEBufferFormat srcPixelFormat);
 
 	// TODO: Should split into one that uses config, and one that doesn't.
-	void DrawPixels(VirtualFramebuffer *vfb, int dstX, int dstY, const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height, RasterChannel channel, const char *tag);
+	// fresh: the pixels were just written by the CPU, so there's no point looking for a cached texture
+	// with the same contents (which takes hashing them).
+	void DrawPixels(VirtualFramebuffer *vfb, int dstX, int dstY, const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height, RasterChannel channel, const char *tag, bool fresh = false);
 
 	size_t NumVFBs() const { return vfbs_.size(); }
 
@@ -559,16 +571,21 @@ public:
 	void DiscardDepthCopy() {
 		depthCopy_ = nullptr;
 	}
-	// The target hasn't changed, but texturing from it should see the latest drawing.
-	void DiscardSelfTextureCopy() {
-		currentFramebufferCopy_ = nullptr;
+	// For Bugs::EQUAL_DEPTH_TEST_BROKEN: whether a draw has written new depth since the current render pass started.
+	void NotifyNewRenderPass() {
+		depthWrittenInPass_ = false;
 	}
+	void NotifyDepthWritten() {
+		depthWrittenInPass_ = true;
+	}
+	bool DepthWrittenInPass() const {
+		return depthWrittenInPass_;
+	}
+	// The target hasn't changed, but texturing from it should see the latest drawing. With SelfTextureShareCopy,
+	// we know where that is, so the copy can still be used for the rest.
+	void NotifyTexFlush();
 	bool HasSelfTextureCopy() const {
 		return currentFramebufferCopy_ != nullptr;
-	}
-	// A draw into the current render target after the self-texturing copy was taken.
-	void NoteDrawAfterSelfTextureCopy(const DrawnBounds &bounds) {
-		drawnSinceSelfTextureCopy_.Add(bounds);
 	}
 	// Call before a draw to the current render target.
 	void CheckMaskCopy(const VirtualFramebuffer *vfb) {
@@ -605,7 +622,7 @@ protected:
 	virtual bool ReadbackDepthbuffer(Draw::Framebuffer *fbo, int x, int y, int w, int h, uint16_t *pixels, int pixelsStride, int destW, int destH, Draw::ReadbackMode mode);
 	virtual bool ReadbackStencilbuffer(Draw::Framebuffer *fbo, int x, int y, int w, int h, uint8_t *pixels, int pixelsStride, Draw::ReadbackMode mode);
 	void SetViewport2D(int x, int y, int w, int h);
-	Draw::Texture *MakePixelTexture(const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height);
+	Draw::Texture *MakePixelTexture(const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height, bool fresh = false);
 	void DrawActiveTexture(float x, float y, float w, float h, float destW, float destH, float u0, float v0, float u1, float v1, int uvRotation, int flags);
 
 	void CopyToColorFromOverlappingFramebuffers(VirtualFramebuffer *dest);
@@ -702,9 +719,19 @@ protected:
 
 	VirtualFramebuffer *currentRenderVfb_ = nullptr;
 
+	// Framebuffers decimated in the last FBO_PERIODIC_AGE frames. One created again in their place is drawn
+	// periodically, and kept for longer (Silent Hill: Shattered Memories draws a 1024x64 one every eight frames).
+	struct DecimatedFramebuffer {
+		u32 fb_address;
+		u16 fb_stride;
+		GEBufferFormat fb_format;
+		int frame;
+	};
+	std::vector<DecimatedFramebuffer> recentlyDecimated_;
+
 	Draw::Framebuffer *currentFramebufferCopy_ = nullptr;
-	// What's been drawn over the render target since currentFramebufferCopy_ was taken, in its pixels.
-	DrawnBounds drawnSinceSelfTextureCopy_{};
+	// There's been a TEXFLUSH since currentFramebufferCopy_ was taken. See NotifyTexFlush.
+	bool selfTextureCopyFlushed_ = false;
 	// A draw with a write mask only reads the bits the mask keeps, and doesn't change them. So while the same
 	// mask draws on, without blending or a logic op, one copy serves every draw: DBZ Tenkaichi Tag Team draws
 	// its shadows one bit at a time, which took a copy per flush.
@@ -715,6 +742,7 @@ protected:
 	// See BindDepthCopyAsTexture.
 	Draw::Framebuffer *depthCopy_ = nullptr;
 	const VirtualFramebuffer *depthCopyVfb_ = nullptr;
+	bool depthWrittenInPass_ = false;
 
 	// The range of PSP memory that may contain FBOs.  So we can skip iterating.
 	u32 framebufColorRangeEnd_ = 0;
@@ -757,6 +785,7 @@ protected:
 	// Aggressively delete unused FBOs to save gpu memory.
 	enum {
 		FBO_OLD_AGE = 5,
+		FBO_PERIODIC_AGE = 60,
 		FBO_OLD_USAGE_FLAG = 15,
 	};
 
